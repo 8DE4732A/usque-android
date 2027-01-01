@@ -25,10 +25,9 @@ jobs:
         with:
           java-version: '17'
           distribution: temurin
-      - uses: android-actions/setup-android@v3
       - name: Install NDK
         run: |
-          sdkmanager "ndk;27.2.12479018"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Install pinned gomobile
         working-directory: third_party/usque
