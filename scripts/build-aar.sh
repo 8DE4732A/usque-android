@@ -5,32 +5,34 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USQUE_DIR="$SCRIPT_DIR/../third_party/usque"
 OUTPUT="$SCRIPT_DIR/../app/libs/usque.aar"
 
-# Resolve Go toolchain: prefer explicit GOROOT, else find go1.25.5 in module cache
-if [ -z "${GOROOT:-}" ]; then
-  TOOLCHAIN_DIR=~/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.25.5.darwin-arm64
-  if [ -x "$TOOLCHAIN_DIR/bin/go" ]; then
-    export GOROOT="$TOOLCHAIN_DIR"
-    export PATH="$TOOLCHAIN_DIR/bin:$PATH"
-  fi
-fi
+# Use the Go toolchain declared by the pinned submodule (Go's toolchain
+# selection may automatically upgrade an older supported Go installation).
+# gomobile/gobind must be installed at the version in the submodule go.mod.
+export PATH="${PATH}:$(go env GOPATH)/bin"
 
-# Add ~/go/bin (gomobile) to PATH if not already present
-export PATH="${PATH}:${HOME}/go/bin"
-
-# NDK: use env var if set, else try default location
+# Prefer an explicit NDK; otherwise resolve the supported NDK from the SDK.
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  NDK_DIR=~/Library/Android/sdk/ndk
-  if [ -d "$NDK_DIR" ]; then
-    ANDROID_NDK_HOME="$(ls -d "$NDK_DIR"/* | sort -V | tail -1)"
-    export ANDROID_NDK_HOME
+  SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [ -z "$SDK_DIR" ]; then
+    if [[ "$(uname -s)" == Darwin ]]; then
+      SDK_DIR="$HOME/Library/Android/sdk"
+    else
+      SDK_DIR="$HOME/Android/Sdk"
+    fi
+  fi
+  if [ -d "$SDK_DIR/ndk/27.2.12479018" ]; then
+    export ANDROID_NDK_HOME="$SDK_DIR/ndk/27.2.12479018"
   fi
 fi
 
+cd "$USQUE_DIR"
+if ! command -v gomobile >/dev/null || ! command -v gobind >/dev/null; then
+  echo "Install gomobile and gobind at the version listed in third_party/usque/go.mod." >&2
+  exit 1
+fi
 echo "Using Go:    $(go version)"
 echo "Using NDK:   ${ANDROID_NDK_HOME:-NOT SET}"
 echo "Building usque.aar from $USQUE_DIR"
-
-cd "$USQUE_DIR"
 
 gomobile bind \
   -target=android/arm64,android/arm,android/amd64 \
