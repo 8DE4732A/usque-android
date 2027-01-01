@@ -36,6 +36,8 @@ jobs:
           go install "golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION"
           go install "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
           gomobile init
+      - name: Verify versionCode mapping
+        run: python3 -m unittest discover -s scripts -p test_release_version.py
       - name: Build AAR
         run: bash scripts/build-aar.sh
       - name: Build and test APK
