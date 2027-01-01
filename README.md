@@ -23,13 +23,16 @@ Cloudflare WARP MASQUE 协议的 Android 客户端，基于 [usque](https://gith
 ### 前置依赖
 
 - Android Studio（含 JDK 17）
-- Go 1.25.5+
-- Android NDK（通过 SDK Manager 安装）
+- Go 版本与 `third_party/usque/go.mod` 保持一致（当前 1.27.5）
+- Android NDK 27.2.12479018（通过 SDK Manager 安装）
 - gomobile
 
 ```bash
-go install golang.org/x/mobile/cmd/gomobile@latest
-go install golang.org/x/mobile/cmd/gobind@latest
+cd third_party/usque
+MOBILE_VERSION="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+go install "golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION"
+go install "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
+cd ../..
 gomobile init
 ```
 
