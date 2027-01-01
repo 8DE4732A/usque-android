@@ -4,9 +4,15 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -32,7 +38,7 @@ jobs:
 
       - name: Install Android NDK
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "ndk;27.2.12479018"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
 
       - name: Install gomobile
@@ -43,15 +49,19 @@ jobs:
           go install "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
           gomobile init
 
-      - name: Extract version from tag
+      - name: Validate tag and version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME}"           # e.g. v1.2.3
-          VERSION="${TAG#v}"                 # e.g. 1.2.3
-          # Convert semver to integer versionCode (major*10000 + minor*100 + patch)
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
-          VERSION_CODE=$(( ${MAJOR:-0} * 10000 + ${MINOR:-0} * 100 + ${PATCH:-0} ))
-          echo "VERSION_NAME=$VERSION"       >> $GITHUB_ENV
-          echo "VERSION_CODE=$VERSION_CODE"  >> $GITHUB_ENV
+          python3 -m unittest discover -s scripts -p test_release_version.py
+          python3 scripts/release_version.py "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/released-tags"
+          if grep -Fxq "$GITHUB_REF_NAME" "$RUNNER_TEMP/released-tags"; then
+            echo "Release already exists; refusing to overwrite."
+            exit 1
+          fi
 
       - name: Build usque.aar
         run: bash scripts/build-aar.sh
@@ -60,7 +70,9 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > $RUNNER_TEMP/release.jks
+          test -n "$KEYSTORE_BASE64"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
 
       - name: Build release APK
         env:
@@ -82,6 +94,34 @@ jobs:
           mv app/build/outputs/apk/release/app-release.apk \
              app/build/outputs/apk/release/usque-${{ env.VERSION_NAME }}.apk
 
+      - name: Verify signed APK and upgrade compatibility
+        run: |
+          set -euo pipefail
+          OUT="app/build/outputs/apk/release"
+          APK="$OUT/usque-$VERSION_NAME.apk"
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          PREVIOUS="$RUNNER_TEMP/previous.apk"
+          curl --fail --location --retry 3 --silent --show-error https://github.com/8DE4732A/usque-android/releases/download/v0.1.0-beta.7/usque-0.1.0-beta.7.apk -o "$PREVIOUS"
+          echo "3a2bc4a1bf6353ebfdb17a8a65f7b36afc1f0cca9dc1a9ed3ecc92cdd429f71c  $PREVIOUS" | sha256sum -c -
+          "$BT/apksigner" verify --print-certs "$PREVIOUS" > "$RUNNER_TEMP/previous-signers"
+          "$BT/apksigner" verify --print-certs "$APK" > "$RUNNER_TEMP/new-signers"
+          grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' "$RUNNER_TEMP/previous-signers" > "$RUNNER_TEMP/previous-digests"
+          grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' "$RUNNER_TEMP/new-signers" > "$RUNNER_TEMP/new-digests"
+          diff -u "$RUNNER_TEMP/previous-digests" "$RUNNER_TEMP/new-digests"
+          "$BT/aapt" dump badging "$PREVIOUS" > "$RUNNER_TEMP/previous-badging"
+          "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/new-badging"
+          PREV_CODE=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/previous-badging")
+          NEW_CODE=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/new-badging")
+          test "$NEW_CODE" = "$VERSION_CODE"
+          test "$NEW_CODE" -gt "$PREV_CODE"
+          grep -F "package: name='win.liuping.usque_android'" "$RUNNER_TEMP/new-badging"
+          grep -F "versionName='$VERSION_NAME'" "$RUNNER_TEMP/new-badging"
+          grep -F "'arm64-v8a'" "$RUNNER_TEMP/new-badging"
+          grep -F "'armeabi-v7a'" "$RUNNER_TEMP/new-badging"
+          grep -F "'x86_64'" "$RUNNER_TEMP/new-badging"
+          cd "$OUT"
+          sha256sum "usque-$VERSION_NAME.apk" > SHA256SUMS
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -90,5 +130,7 @@ jobs:
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             app/build/outputs/apk/release/usque-${{ env.VERSION_NAME }}.apk
+            app/build/outputs/apk/release/SHA256SUMS
