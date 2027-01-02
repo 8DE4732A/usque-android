@@ -160,10 +160,53 @@ fun SettingsScreen(
                 Text("Single-hop only; disable for local SOCKS5. Reconnect to apply.", style = MaterialTheme.typography.bodySmall)
             }
             Switch(
-                checked = settings.directTunEnabled && settings.upstreamSocks5.isBlank(),
-                enabled = settings.upstreamSocks5.isBlank(),
+                checked = settings.directTunEnabled && settings.upstreamSocks5.isBlank() && !settings.ruleRoutingEnabled,
+                enabled = settings.upstreamSocks5.isBlank() && !settings.ruleRoutingEnabled,
                 onCheckedChange = { vm.update(settings.copy(directTunEnabled = it)) },
             )
+        }
+
+        SectionLabel("Rule routing (experimental)")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Enable Fake-IP rules")
+                Text("Selected connections bypass WARP. Reconnect to apply.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(
+                checked = settings.ruleRoutingEnabled,
+                onCheckedChange = { vm.update(settings.copy(ruleRoutingEnabled = it)) },
+            )
+        }
+        if (settings.ruleRoutingEnabled) {
+            var rulesDraft by remember(settings.routingRules) { mutableStateOf(settings.routingRules) }
+            val ruleMessage by vm.ruleMessage.collectAsState()
+            OutlinedTextField(
+                value = settings.directDnsAddrs,
+                onValueChange = { vm.update(settings.copy(directDnsAddrs = it)) },
+                label = { Text("Direct DNS (optional)") },
+                placeholder = { Text("Inherit DNS servers") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+            )
+            OutlinedTextField(
+                value = rulesDraft,
+                onValueChange = { rulesDraft = it },
+                label = { Text("Routing rules · first match wins") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 5,
+                maxLines = 12,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { vm.saveRoutingRules(rulesDraft) }) { Text("Validate & save rules") }
+            }
+            ruleMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Text("DOMAIN, DOMAIN-SUFFIX, IP-CIDR, IP-CIDR6, MATCH. Targets: DIRECT / WARP. Unmatched traffic uses WARP. Encrypted DNS may bypass Fake-IP.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         // ── Config / Endpoint overrides ──────────────────────────────────

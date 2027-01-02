@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import win.liuping.usque_android.data.ConfigRepository
 import win.liuping.usque_android.data.Settings
 import win.liuping.usque_android.data.UsqueConfig
@@ -36,6 +38,21 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun update(settings: Settings) {
         _settings.value = settings
         viewModelScope.launch { repo.saveSettings(settings) }
+    }
+
+    private val _ruleMessage = MutableStateFlow<String?>(null)
+    val ruleMessage: StateFlow<String?> = _ruleMessage
+
+    fun saveRoutingRules(text: String) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { mobile.Mobile.validateRoutingRules(text) }
+                update(_settings.value.copy(routingRules = text))
+                _ruleMessage.value = "Rules saved. Reconnect to apply."
+            } catch (e: Exception) {
+                _ruleMessage.value = e.message ?: "Invalid routing rules"
+            }
+        }
     }
 
     fun updateConfigField(key: String, value: String) {

@@ -9,6 +9,9 @@ internal data class VpnPlan(
     val upstream: String,
     val direct: Boolean,
     val mtu: Int,
+    val rulesEnabled: Boolean = false,
+    val rules: String = "",
+    val directDns: List<String> = emptyList(),
 )
 
 internal fun numericAddress(value: String): InetAddress? {
@@ -54,12 +57,22 @@ internal fun buildVpnPlan(settings: Settings): VpnPlan {
         }
         if (':' in hostname) "[$hostname]:$port" else "$hostname:$port"
     } else ""
-    val direct = settings.directTunEnabled && upstream.isEmpty()
+    val rulesEnabled = settings.ruleRoutingEnabled
+    val directDns = if (rulesEnabled && settings.directDnsAddrs.isNotBlank()) {
+        settings.directDnsAddrs.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().also { servers ->
+            require(servers.isNotEmpty() && servers.size <= 8 && servers.all {
+                val address = numericAddress(it)
+                address != null && !address.isAnyLocalAddress && !address.isMulticastAddress && !address.isLoopbackAddress
+            }) { "Direct DNS servers must be numeric IP addresses" }
+        }
+    } else emptyList()
+    if (rulesEnabled) require(settings.routingRules.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "Rules are too large" }
+    val direct = settings.directTunEnabled && upstream.isEmpty() && !rulesEnabled
     val firstHop = if (direct) "127.0.0.1:1080" else {
         val (raw, port) = hostPort(settings.listenAddr.ifBlank { "127.0.0.1:1080" })
         val host = if (raw.equals("localhost", ignoreCase = true)) "127.0.0.1" else raw
         require(numericAddress(host)?.isLoopbackAddress == true) { "VPN SOCKS listener must be loopback" }
         if (':' in host) "[$host]:$port" else "$host:$port"
     }
-    return VpnPlan(dns, firstHop, upstream, direct, settings.mtu)
+    return VpnPlan(dns, firstHop, upstream, direct, settings.mtu, rulesEnabled, settings.routingRules, directDns)
 }

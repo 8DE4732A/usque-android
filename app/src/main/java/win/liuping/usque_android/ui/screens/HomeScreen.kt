@@ -169,7 +169,12 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
                     Text("↑ ${formatBytes(t.txBytes)}   ↓ ${formatBytes(t.rxBytes)}")
                     Text("Handshake: ${t.handshakeMs} ms · Reconnects: ${t.reconnects}")
                     if (t.mode != "Direct TUN") Text("UDP flows: ${t.udpFlows} · Dropped: ${t.droppedPackets}")
-                    if (t.mode == "Two-hop SOCKS") Text("Double-hop UDP: DNS only", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (t.mode.startsWith("Rule")) {
+                        Text("DIRECT: ${t.directFlows} · WARP: ${t.warpFlows} · Failed: ${t.failedFlows}")
+                        Text("Fake-IP DNS queries: ${t.dnsQueries}")
+                        Text("Traffic totals show WARP bytes; IP checks follow rules.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (t.mode.contains("Two-hop")) Text("Double-hop WARP UDP: DNS only", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
