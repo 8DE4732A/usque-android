@@ -30,7 +30,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import win.liuping.usque_android.data.IpGeoInfo
 import win.liuping.usque_android.service.ServiceController
 import win.liuping.usque_android.ui.viewmodel.HomeViewModel
@@ -44,7 +46,22 @@ private val LineBlue = Color(0xFF42A5F5)
 fun HomeScreen(vm: HomeViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(vm, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> vm.setHomeVisible(true)
+                Lifecycle.Event.ON_PAUSE -> vm.setHomeVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        vm.setHomeVisible(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        onDispose {
+            lifecycle.removeObserver(observer)
+            vm.setHomeVisible(false)
+        }
+    }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -100,17 +117,13 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
             onClick = {
                 if (!isIdle) {
                     ServiceController.stopTun2Socks(context)
-                    vm.setIdle()
                 } else {
-                    scope.launch {
-                        // If local geo not ready yet, wait for it first
-                        if (!state.readyToConnect) vm.fetchLocalGeoAndReady()
-                        val vpnIntent = VpnService.prepare(context)
-                        if (vpnIntent != null) {
-                            vpnPermissionLauncher.launch(vpnIntent)
-                        } else {
-                            ServiceController.startTun2Socks(context)
-                        }
+                    // IP lookup is informational; it must never delay VPN setup.
+                    val vpnIntent = VpnService.prepare(context)
+                    if (vpnIntent != null) {
+                        vpnPermissionLauncher.launch(vpnIntent)
+                    } else {
+                        ServiceController.startTun2Socks(context)
                     }
                 }
             },
@@ -138,6 +151,11 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
             proxyGeo = state.proxyGeo,
             localLoading = state.localGeoLoading,
             proxyLoading = state.proxyGeoLoading,
+            localStale = state.localGeoStale,
+            proxyStale = state.proxyGeoStale,
+            localFailed = state.localGeoFailed,
+            proxyFailed = state.proxyGeoFailed,
+            onRefresh = vm::refreshIp,
             connected = state.status == TunnelStatus.CONNECTED,
         )
     }
@@ -149,6 +167,11 @@ private fun ConnectionCard(
     proxyGeo: IpGeoInfo?,
     localLoading: Boolean,
     proxyLoading: Boolean,
+    localStale: Boolean,
+    proxyStale: Boolean,
+    localFailed: Boolean,
+    proxyFailed: Boolean,
+    onRefresh: () -> Unit,
     connected: Boolean,
 ) {
     val dashAnim = rememberInfiniteTransition(label = "dash")
@@ -169,11 +192,17 @@ private fun ConnectionCard(
         tonalElevation = 3.dp,
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-                "Connection Route",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Connection Route", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = onRefresh, enabled = !localLoading && !proxyLoading) {
+                    Text("Refresh")
+                }
+            }
 
             Spacer(Modifier.height(16.dp))
 
@@ -189,6 +218,8 @@ private fun ConnectionCard(
                     dotColor = LocalGreen,
                     align = Alignment.Start,
                     isLoading = localLoading,
+                    stale = localStale,
+                    failed = localFailed,
                 )
 
                 // Middle: line (shown when connected) or spacer
@@ -237,6 +268,8 @@ private fun ConnectionCard(
                         dotColor = ExitOrange,
                         align = Alignment.End,
                         isLoading = proxyLoading,
+                        stale = proxyStale,
+                        failed = proxyFailed,
                     )
                 }
             }
@@ -252,6 +285,8 @@ private fun IpNode(
     dotColor: Color,
     align: Alignment.Horizontal,
     isLoading: Boolean = false,
+    stale: Boolean = false,
+    failed: Boolean = false,
 ) {
     Column(
         modifier = modifier,
@@ -278,7 +313,7 @@ private fun IpNode(
 
         Spacer(Modifier.height(6.dp))
 
-        if (isLoading) {
+        if (isLoading && geo == null) {
             CircularProgressIndicator(
                 modifier = Modifier.size(16.dp).run {
                     if (align == Alignment.End) padding(end = 0.dp) else this
@@ -300,6 +335,11 @@ private fun IpNode(
                 if (geo.city.isNotEmpty() && geo.country.isNotEmpty()) append(", ")
                 append(geo.country)
             }
+            if (stale || isLoading) {
+                Text(if (isLoading) "Refreshing…" else "Last known",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (location.isNotEmpty()) {
                 Text(
                     location,
@@ -311,7 +351,7 @@ private fun IpNode(
             }
         } else {
             Text(
-                "—",
+                if (failed) "Unavailable" else "—",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -25,6 +26,7 @@ import win.liuping.usque_android.ui.screens.SettingsScreen
 import win.liuping.usque_android.ui.screens.ZeroTrustAuthScreen
 import win.liuping.usque_android.ui.theme.UsqueandroidTheme
 import win.liuping.usque_android.ui.viewmodel.OnboardingViewModel
+import win.liuping.usque_android.ui.viewmodel.HomeViewModel
 
 object Routes {
     const val ONBOARDING = "onboarding"
@@ -51,6 +53,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun UsqueNavHost(hasConfig: Boolean) {
     val navController = rememberNavController()
+    // Keep HomeViewModel with the activity, not each navigation entry.
+    val homeOwner = checkNotNull(LocalViewModelStoreOwner.current)
     val startDestination = if (hasConfig) Routes.HOME else Routes.ONBOARDING
 
     Scaffold(
@@ -60,13 +64,19 @@ fun UsqueNavHost(hasConfig: Boolean) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = currentRoute == Routes.HOME,
-                        onClick = { navController.navigate(Routes.HOME) { launchSingleTop = true } },
+                        onClick = {
+                            if (currentRoute != Routes.HOME) {
+                                if (!navController.popBackStack(Routes.HOME, inclusive = false)) {
+                                    navController.navigate(Routes.HOME) { launchSingleTop = true }
+                                }
+                            }
+                        },
                         icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
                         label = { Text("Home") },
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.SETTINGS,
-                        onClick = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+                        onClick = { if (currentRoute != Routes.SETTINGS) navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
                         icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
                         label = { Text("Settings") },
                     )
@@ -114,7 +124,8 @@ fun UsqueNavHost(hasConfig: Boolean) {
                 )
             }
             composable(Routes.HOME) {
-                HomeScreen(viewModel())
+                val vm: HomeViewModel = viewModel(viewModelStoreOwner = homeOwner)
+                HomeScreen(vm)
             }
             composable(Routes.SETTINGS) {
                 SettingsScreen(
