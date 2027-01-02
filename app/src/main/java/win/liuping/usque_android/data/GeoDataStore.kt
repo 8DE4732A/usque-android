@@ -24,9 +24,10 @@ object GeoDataStore {
     }
     fun file(context: Context, kind: Kind) = File(directory(context), kind.fileName)
 
-    fun summary(context: Context, kind: Kind): String = synchronized(lock) {
+    // Files are replaced atomically: stat them without blocking on native validation.
+    fun summary(context: Context, kind: Kind): String {
         val f = file(context, kind)
-        if (!f.isFile) "Not installed" else
+        return if (!f.isFile) "Not installed" else
             "${"%.1f".format(f.length() / 1048576.0)} MiB · ${java.text.DateFormat.getDateInstance().format(java.util.Date(f.lastModified()))}"
     }
 
@@ -90,9 +91,12 @@ object GeoDataStore {
             // Updates must not break a previously valid saved rule set. When
             // recovering missing databases, let the user install each one.
             val rules = existingRules()
-            val currentValid = runCatching {
+            val currentValid = try {
                 Mobile.validateRoutingRulesWithGeo(rules, path(context, Kind.SITE), path(context, Kind.IP))
-            }.isSuccess
+                true
+            } catch (_: Exception) {
+                false
+            }
             if (currentValid) Mobile.validateRoutingRulesWithGeo(rules, site, ip)
             check(staged.renameTo(file(context, kind))) { "Cannot replace ${kind.fileName}" }
         }

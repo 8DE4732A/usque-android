@@ -16,6 +16,10 @@ data class TunnelTelemetry(
     val warpFlows: Long = 0,
     val failedFlows: Long = 0,
     val dnsQueries: Long = 0,
+    val failedDns: Long = 0,
+    val failedConnect: Long = 0,
+    val unsupportedUdp: Long = 0,
+    val fakePoolExhausted: Long = 0,
 )
 
 /** A generation fences late writes from services that Android has already retired. */

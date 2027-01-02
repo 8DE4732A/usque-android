@@ -106,11 +106,11 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadGeo(kind: GeoDataStore.Kind) = geoOperation("Downloading ${kind.fileName}…") {
-        GeoDataStore.download(getApplication(), kind) { _settings.value.routingRules }
+        GeoDataStore.download(getApplication(), kind) { repo.loadSettings().routingRules }
     }
 
     fun importGeo(kind: GeoDataStore.Kind, uri: Uri) = geoOperation("Importing ${kind.fileName}…") {
-        GeoDataStore.importFile(getApplication(), kind, uri) { _settings.value.routingRules }
+        GeoDataStore.importFile(getApplication(), kind, uri) { repo.loadSettings().routingRules }
     }
 
     fun showGeoGroups(kind: GeoDataStore.Kind) = geoOperation("Reading ${kind.fileName}…") {

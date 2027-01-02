@@ -17,10 +17,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import win.liuping.usque_android.data.ConfigRepository
 import win.liuping.usque_android.data.GeoDataStore
 import win.liuping.usque_android.nativebridge.UsqueNative
@@ -200,17 +196,11 @@ class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
         }
     }
 
-    private fun readTelemetry(s: Session, mode: String, transport: String, direct: Boolean): TunnelTelemetry {
-        return runCatching {
-            val core = Json.parseToJsonElement(s.core.getStatsJson()).jsonObject
-            val bridge = if (direct) core else Json.parseToJsonElement(s.bridge.getStatsJson()).jsonObject
-            fun coreLong(key: String) = core[key]?.jsonPrimitive?.longOrNull ?: 0
-            fun bridgeLong(key: String) = bridge[key]?.jsonPrimitive?.longOrNull ?: 0
-            TunnelTelemetry(mode, transport, coreLong("txBytes"), coreLong("rxBytes"),
-                coreLong("reconnects"), coreLong("handshakeMs"), bridgeLong("droppedPackets"), bridgeLong("udpFlows"),
-                coreLong("directFlows"), coreLong("warpFlows"), coreLong("failedFlows"), coreLong("dnsQueries"))
+    private fun readTelemetry(s: Session, mode: String, transport: String, direct: Boolean): TunnelTelemetry =
+        runCatching {
+            val core = s.core.getStatsJson()
+            parseTunnelTelemetry(core, if (direct) core else s.bridge.getStatsJson(), mode, transport)
         }.getOrDefault(TunnelTelemetry(mode = mode, transport = transport))
-    }
 
     private fun requestStop() {
         val s = active ?: return

@@ -28,8 +28,8 @@ WARP (PROXY is an alias for WARP). MATCH, if present, must be the final rule.
 Unmatched traffic uses WARP. DNS names are ASCII/punycode, case insensitive;
 DOMAIN-SUFFIX matches the domain itself or descendants at label boundaries.
 IP rules evaluate literal IP addresses. For a known DNS name, CIDR and GEOIP rules with
-`no-resolve` skip it. Other IP rules may resolve the name using WARP first;
-if the selected candidate matches, the matched real address is used for dialing.
+`no-resolve` skip it. Other IP rules resolve the name using WARP first; if this required lookup fails, the flow fails closed instead of falling through to another rule.
+If the selected candidate matches, the matched real address is used for dialing.
 This first version evaluates one preferred-family candidate rather than a
 complete multi-address GeoIP policy.
 
@@ -76,12 +76,12 @@ Android TUN → tun2socks → local SOCKS5 → ordered rule engine
 
 Plain UDP and TCP port 53 are intercepted by the TUN bridge. A/AAAA responses
 allocate stable per-process addresses from 198.18.0.0/15 and
-fd66:7573:7175:6500::/96, TTL 30 seconds, up to 16,384 names. The SOCKS server
+fd66:7573:7175:6500::/96, TTL 30 seconds, up to 65,536 names. The SOCKS server
 recovers the domain from the virtual address before evaluating the rules.
-HTTPS/SVCB queries return no address hints to encourage standard A/AAAA lookup.
-Other DNS queries are forwarded according to domain rules, defaulting to WARP.
+HTTPS/SVCB and ANY queries return no address hints to encourage standard A/AAAA lookup.
+Other DNS queries follow domain rules, conservatively using WARP if an earlier resolving WARP IP rule could apply. Real A/AAAA and SVCB/HTTPS address hints in forwarded replies are stripped. Real address candidates must be the requested type and belong to the queried name or its CNAME chain.
 Fake addresses are never sent out as real destination addresses; unknown
-virtual addresses fail closed. The pool is not reused while the process lives.
+virtual addresses fail closed. The pool is not reused while the process lives. If it is exhausted, new names return SERVFAIL and the home screen reports pool exhaustion; restart the app to clear it.
 After a process restart an app's old cached synthetic addresses may fail until
 it resolves again.
 
@@ -95,8 +95,15 @@ clients that submit a hostname also use the rule engine.
 
 General WARP UDP works in single-hop mode. General WARP UDP is intentionally
 unsupported in two-hop mode; DNS uses TCP. DIRECT UDP is available in either
-rule configuration. Connection counts on the home screen are per selected
-egress; traffic totals measure WARP transport bytes, and IP probes follow rules.
+rule configuration. Connection counts on the home screen are per successful selected egress.
+Failed flows count unsuccessful setup attempts, not dropped packets or
+unique websites. The three disjoint categories are unsupported general
+two-hop WARP UDP, DNS resolution/fake-address lookup failure, and
+connection/target failure (including upstream SOCKS rejection, timeout
+or socket protection failure). App retries can generate multiple failed flows.
+DNS-query pool exhaustion is reported separately. Successful UDP association
+creation does not guarantee that every subsequent packet is delivered.
+Traffic totals measure WARP transport bytes, and IP probes follow rules.
 
 ## Limitations and acceptance
 
