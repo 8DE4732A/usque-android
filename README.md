@@ -34,6 +34,11 @@ The Direct TUN switch is disabled while an upstream SOCKS5 address is configured
 
 Single-hop SOCKS5 supports TCP and UDP forwarding. Two-hop SOCKS5 supports TCP and DNS-over-TCP; general two-hop UDP forwarding is not currently supported. Direct TUN passes IP packets to the WARP tunnel, subject to upstream service and network capabilities. Performance and supported traffic can vary by network, transport, and device.
 
+## Experimental rule routing
+
+The app includes optional Fake-IP rule-based routing. It is **disabled by default**; ordinary Direct TUN and
+SOCKS paths are unchanged. GeoSite / GeoIP .dat downloads and imports are available in the experimental Settings. See [the rule routing guide](docs/RULE_ROUTING.md).
+
 ## Getting started
 
 1. Install the signed APK and open Usque.

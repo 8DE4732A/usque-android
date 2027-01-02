@@ -1,6 +1,9 @@
 package win.liuping.usque_android.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import win.liuping.usque_android.data.GeoDataStore
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +26,32 @@ fun SettingsScreen(
     val settings by vm.settings.collectAsState()
     val config by vm.config.collectAsState()
     val enrollState by vm.enrollState.collectAsState()
+    val geoBusy by vm.geoBusy.collectAsState()
+    val geoMessage by vm.geoMessage.collectAsState()
+    val geoSummary by vm.geoSummary.collectAsState()
+    val geoGroups by vm.geoGroups.collectAsState()
+    val sitePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.importGeo(GeoDataStore.Kind.SITE, it) }
+    }
+    val ipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.importGeo(GeoDataStore.Kind.IP, it) }
+    }
+    geoGroups?.let { groups ->
+        var query by remember(groups) { mutableStateOf("") }
+        val matches = remember(groups, query) { groups.split(", ").filter { it.contains(query, ignoreCase = true) } }
+        AlertDialog(
+            onDismissRequest = vm::dismissGeoGroups,
+            title = { Text("Available rule groups (${matches.size})") },
+            text = {
+                Column {
+                    OutlinedTextField(query, { query = it }, label = { Text("Search group") }, singleLine = true)
+                    Text(matches.take(250).joinToString(", ") + if (matches.size > 250) " …" else "",
+                        modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()))
+                }
+            },
+            confirmButton = { TextButton(onClick = vm::dismissGeoGroups) { Text("Close") } },
+        )
+    }
 
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showReRegisterDialog by remember { mutableStateOf(false) }
@@ -160,10 +189,76 @@ fun SettingsScreen(
                 Text("Single-hop only; disable for local SOCKS5. Reconnect to apply.", style = MaterialTheme.typography.bodySmall)
             }
             Switch(
-                checked = settings.directTunEnabled && settings.upstreamSocks5.isBlank(),
-                enabled = settings.upstreamSocks5.isBlank(),
+                checked = settings.directTunEnabled && settings.upstreamSocks5.isBlank() && !settings.ruleRoutingEnabled,
+                enabled = settings.upstreamSocks5.isBlank() && !settings.ruleRoutingEnabled,
                 onCheckedChange = { vm.update(settings.copy(directTunEnabled = it)) },
             )
+        }
+
+        SectionLabel("Rule routing (experimental)")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Enable Fake-IP rules")
+                Text("Selected connections bypass WARP. Reconnect to apply.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(
+                checked = settings.ruleRoutingEnabled,
+                onCheckedChange = { vm.update(settings.copy(ruleRoutingEnabled = it)) },
+            )
+        }
+        if (settings.ruleRoutingEnabled) {
+            var rulesDraft by remember(settings.routingRules) { mutableStateOf(settings.routingRules) }
+            val ruleMessage by vm.ruleMessage.collectAsState()
+            OutlinedTextField(
+                value = settings.directDnsAddrs,
+                onValueChange = { vm.update(settings.copy(directDnsAddrs = it)) },
+                label = { Text("Direct DNS (optional)") },
+                placeholder = { Text("Inherit DNS servers") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+            )
+            OutlinedTextField(
+                value = rulesDraft,
+                onValueChange = { rulesDraft = it },
+                label = { Text("Routing rules · first match wins") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 5,
+                maxLines = 12,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { vm.saveRoutingRules(rulesDraft) }, enabled = !geoBusy) { Text("Validate & save rules") }
+                TextButton(onClick = {
+                    rulesDraft = "GEOIP,private,DIRECT,no-resolve\nGEOSITE,google,WARP\nGEOSITE,cn,DIRECT\nGEOIP,CN,DIRECT\nMATCH,WARP"
+                }, enabled = !geoBusy) { Text("CN preset") }
+            }
+            ruleMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Text("DOMAIN, DOMAIN-SUFFIX, IP-CIDR, IP-CIDR6, GEOSITE, GEOIP, MATCH. Targets: DIRECT / WARP. Unmatched traffic uses WARP. Encrypted DNS may bypass Fake-IP.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider()
+            Text("Geo databases", style = MaterialTheme.typography.titleMedium)
+            Text("V2Fly GeoSite and GeoIP. Download/update through the current network, or import compatible .dat files. Only referenced groups are loaded. No database is bundled.",
+                style = MaterialTheme.typography.bodySmall)
+            for (kind in GeoDataStore.Kind.entries) {
+                Text("${kind.fileName} · ${geoSummary[kind] ?: "Checking…"}", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(onClick = { vm.downloadGeo(kind) }, enabled = !geoBusy) { Text(if (geoSummary[kind] == "Not installed") "Download" else "Update") }
+                    TextButton(onClick = {
+                        if (kind == GeoDataStore.Kind.SITE) sitePicker.launch(arrayOf("*/*"))
+                        else ipPicker.launch(arrayOf("*/*"))
+                    }, enabled = !geoBusy) { Text("Import") }
+                    TextButton(onClick = { vm.showGeoGroups(kind) }, enabled = !geoBusy) { Text("Groups") }
+                }
+            }
+            if (geoBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            geoMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Text("Example: GEOSITE,cn,DIRECT · GEOSITE,google,WARP · GEOIP,CN,DIRECT · MATCH,WARP. GeoSite has only groups present in the selected file; US is normally a GeoIP group, not a GeoSite group.",
+                style = MaterialTheme.typography.bodySmall)
+
         }
 
         // ── Config / Endpoint overrides ──────────────────────────────────

@@ -43,6 +43,22 @@ class VpnSettingsPolicyTest {
         assertFalse(buildVpnPlan(upstream).direct)
     }
 
+    @Test fun ruleModeUsesSocksWithoutChangingDefault() {
+        val normal = buildVpnPlan(Settings())
+        assertTrue(normal.direct)
+        assertFalse(normal.rulesEnabled)
+        val rule = buildVpnPlan(Settings(ruleRoutingEnabled = true,
+            routingRules = "DOMAIN-SUFFIX,example.com,DIRECT\nMATCH,WARP",
+            directDnsAddrs = "223.5.5.5, 1.1.1.1"))
+        assertFalse(rule.direct)
+        assertTrue(rule.rulesEnabled)
+        assertEquals(listOf("223.5.5.5", "1.1.1.1"), rule.directDns)
+        val doubleHop = buildVpnPlan(Settings(ruleRoutingEnabled = true, upstreamSocks5 = "example.org:1080"))
+        assertFalse(doubleHop.direct)
+        assertEquals("example.org:1080", doubleHop.upstream)
+        assertTrue(runCatching { buildVpnPlan(Settings(ruleRoutingEnabled = true, directDnsAddrs = "bad.host")) }.isFailure)
+    }
+
     @Test fun lifecycleFenceRejectsLateAndOverlappingSessions() {
         val first = TunnelState.begin()!!
         try {

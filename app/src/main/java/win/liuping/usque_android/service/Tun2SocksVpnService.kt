@@ -17,11 +17,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import win.liuping.usque_android.data.ConfigRepository
+import win.liuping.usque_android.data.GeoDataStore
 import win.liuping.usque_android.nativebridge.UsqueNative
 import win.liuping.usque_android.net.NetworkMonitor
 import win.liuping.usque_android.ui.MainActivity
@@ -92,6 +89,9 @@ class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
             val cfg = requireNotNull(repo.loadConfig()) { "Invalid config" }
             val settings = repo.loadSettings()
             val plan = buildVpnPlan(settings)
+            if (plan.rulesEnabled) GeoDataStore.withPaths(applicationContext) { site, ip ->
+                mobile.Mobile.validateRoutingRulesWithGeo(plan.rules, site, ip)
+            }
             val v4 = numericAddress(cfg.ipv4)
             val v6 = numericAddress(cfg.ipv6)
             require(v4?.address?.size == 4 && v6?.address?.size == 16) { "Invalid VPN IPv4/IPv6 config" }
@@ -117,9 +117,17 @@ class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
                         settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
                         this@Tun2SocksVpnService)
                 } else {
-                    s.core.startSocksAsync(configJson, plan.firstHop, dns,
-                        settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
-                        this@Tun2SocksVpnService)
+                    if (plan.rulesEnabled) {
+                        GeoDataStore.withPaths(applicationContext) { site, ip ->
+                            s.core.startSocksGeoRules(configJson, plan.firstHop, dns,
+                                settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
+                                this@Tun2SocksVpnService, plan.rules, plan.upstream, plan.directDns.joinToString(","), site, ip)
+                        }
+                    } else {
+                        s.core.startSocksAsync(configJson, plan.firstHop, dns,
+                            settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
+                            this@Tun2SocksVpnService)
+                    }
                     val deadline = SystemClock.elapsedRealtime() + 10_000
                     while (!s.core.getSocksReady() && !s.stopping.get()) {
                         check(s.core.getRunning()) { s.core.getStatus().removePrefix("error:") }
@@ -127,13 +135,24 @@ class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
                         delay(100)
                     }
                     if (s.stopping.get()) return
-                    s.bridge.startFull(owned.detachFd().toLong(), cfg.ipv4, cfg.ipv6, dns,
-                        plan.firstHop, plan.upstream, plan.mtu.toLong())
+                    if (plan.rulesEnabled) {
+                        s.bridge.startFullRules(owned.detachFd().toLong(), cfg.ipv4, cfg.ipv6, dns,
+                            plan.firstHop, plan.mtu.toLong(), s.core)
+                    } else {
+                        s.bridge.startFull(owned.detachFd().toLong(), cfg.ipv4, cfg.ipv6, dns,
+                            plan.firstHop, plan.upstream, plan.mtu.toLong())
+                    }
                 }
             }
 
             // Report the MASQUE handshake, not merely a locally bound port.
-            val mode = if (plan.direct) "Direct TUN" else if (plan.upstream.isNotEmpty()) "Two-hop SOCKS" else "Single-hop SOCKS"
+            val mode = when {
+                plan.rulesEnabled && plan.upstream.isNotEmpty() -> "Rule · Two-hop SOCKS"
+                plan.rulesEnabled -> "Rule · Single-hop SOCKS"
+                plan.direct -> "Direct TUN"
+                plan.upstream.isNotEmpty() -> "Two-hop SOCKS"
+                else -> "Single-hop SOCKS"
+            }
             val transport = if (settings.useHTTP2) "HTTP/2" else "HTTP/3"
             while (!s.stopping.get()) {
                 val status = s.core.getStatus()
@@ -177,16 +196,11 @@ class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
         }
     }
 
-    private fun readTelemetry(s: Session, mode: String, transport: String, direct: Boolean): TunnelTelemetry {
-        return runCatching {
-            val core = Json.parseToJsonElement(s.core.getStatsJson()).jsonObject
-            val bridge = if (direct) core else Json.parseToJsonElement(s.bridge.getStatsJson()).jsonObject
-            fun coreLong(key: String) = core[key]?.jsonPrimitive?.longOrNull ?: 0
-            fun bridgeLong(key: String) = bridge[key]?.jsonPrimitive?.longOrNull ?: 0
-            TunnelTelemetry(mode, transport, coreLong("txBytes"), coreLong("rxBytes"),
-                coreLong("reconnects"), coreLong("handshakeMs"), bridgeLong("droppedPackets"), bridgeLong("udpFlows"))
+    private fun readTelemetry(s: Session, mode: String, transport: String, direct: Boolean): TunnelTelemetry =
+        runCatching {
+            val core = s.core.getStatsJson()
+            parseTunnelTelemetry(core, if (direct) core else s.bridge.getStatsJson(), mode, transport)
         }.getOrDefault(TunnelTelemetry(mode = mode, transport = transport))
-    }
 
     private fun requestStop() {
         val s = active ?: return

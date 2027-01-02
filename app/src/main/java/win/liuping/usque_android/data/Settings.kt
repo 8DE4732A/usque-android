@@ -12,4 +12,7 @@ data class Settings(
     val listenAddr: String = "127.0.0.1:1080",
     val upstreamSocks5: String = "",
     val directTunEnabled: Boolean = true,
+    val ruleRoutingEnabled: Boolean = false,
+    val routingRules: String = "# DOMAIN-SUFFIX,example.com,DIRECT\n# IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n# GEOSITE,cn,DIRECT\n# GEOIP,CN,DIRECT\nMATCH,WARP",
+    val directDnsAddrs: String = "",
 )
