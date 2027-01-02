@@ -101,8 +101,8 @@ jobs:
           APK="$OUT/usque-$VERSION_NAME.apk"
           BT="$ANDROID_HOME/build-tools/36.0.0"
           PREVIOUS="$RUNNER_TEMP/previous.apk"
-          curl --fail --location --retry 3 --silent --show-error https://github.com/8DE4732A/usque-android/releases/download/v0.1.0-beta.7/usque-0.1.0-beta.7.apk -o "$PREVIOUS"
-          echo "3a2bc4a1bf6353ebfdb17a8a65f7b36afc1f0cca9dc1a9ed3ecc92cdd429f71c  $PREVIOUS" | sha256sum -c -
+          curl --fail --location --retry 3 --silent --show-error https://github.com/8DE4732A/usque-android/releases/download/v0.1.0-beta.8/usque-0.1.0-beta.8.apk -o "$PREVIOUS"
+          echo "9d4bd225d3908960188bfc317addc2bafc59f614a73bb7ca83b0acce52be2979  $PREVIOUS" | sha256sum -c -
           "$BT/apksigner" verify --print-certs "$PREVIOUS" > "$RUNNER_TEMP/previous-signers"
           "$BT/apksigner" verify --print-certs "$APK" > "$RUNNER_TEMP/new-signers"
           grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' "$RUNNER_TEMP/previous-signers" > "$RUNNER_TEMP/previous-digests"

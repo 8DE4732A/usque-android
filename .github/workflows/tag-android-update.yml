@@ -1,4 +1,4 @@
-# One-time release of the reviewed January refresh. Subsequent tags use git push.
+# One-time release of the approved VPN pipeline update. Subsequent tags use git push.
 name: Tag approved Android update
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   actions: write
 jobs:
   tag:
-    if: github.event.before == '23af08df2e2e90a2fde75178366e164edf121e20'
+    if: github.event.before == 'ad350bb8951de8bc11ed304487d3dcd1e3b61ac0'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,13 +25,13 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           python3 -m unittest discover -s scripts -p test_release_version.py
-          python3 scripts/release_version.py v0.1.0-beta.8
+          python3 scripts/release_version.py v0.1.0-beta.9
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
-          if grep -Fxq v0.1.0-beta.8 "$RUNNER_TEMP/tags"; then exit 1; fi
-          git ls-remote --tags origin refs/tags/v0.1.0-beta.8 > "$RUNNER_TEMP/tag"
+          if grep -Fxq v0.1.0-beta.9 "$RUNNER_TEMP/tags"; then exit 1; fi
+          git ls-remote --tags origin refs/tags/v0.1.0-beta.9 > "$RUNNER_TEMP/tag"
           test ! -s "$RUNNER_TEMP/tag"
-          git tag v0.1.0-beta.8 "$GITHUB_SHA"
-          git push origin refs/tags/v0.1.0-beta.8
-          test "$(git ls-remote --tags origin refs/tags/v0.1.0-beta.8 | cut -f1)" = "$GITHUB_SHA"
+          git tag v0.1.0-beta.9 "$GITHUB_SHA"
+          git push origin refs/tags/v0.1.0-beta.9
+          test "$(git ls-remote --tags origin refs/tags/v0.1.0-beta.9 | cut -f1)" = "$GITHUB_SHA"
           # GITHUB_TOKEN pushes don't recursively trigger push workflows.
-          gh workflow run release.yml --ref v0.1.0-beta.8
+          gh workflow run release.yml --ref v0.1.0-beta.9

@@ -6,225 +6,231 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import win.liuping.usque_android.data.ConfigRepository
 import win.liuping.usque_android.nativebridge.UsqueNative
+import win.liuping.usque_android.net.NetworkMonitor
 import win.liuping.usque_android.ui.MainActivity
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
 
     override fun protect(fd: Long): Boolean = protect(fd.toInt())
 
-    private val job = SupervisorJob()
-    private val scope = CoroutineScope(Dispatchers.IO + job)
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    // The service reference is main-thread confined; the native session is
+    // single-use and safely retires even if Stop arrives before native Start.
+    private var active: Session? = null
+    @Volatile private var destroyed = false
 
-    private var socksController: mobile.TunnelController? = null
-    private var tun2socksController: mobile.Tun2SocksController? = null
+    private class Session(val token: Long) {
+        val core = UsqueNative.getController()
+        val bridge = UsqueNative.getTun2SocksController()
+        val stopping = AtomicBoolean(false)
+        var monitor: NetworkMonitor? = null
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopTunnel()
+            requestStop()
+            if (active == null) stopSelf()
             return START_NOT_STICKY
         }
-
-        startForeground(NOTIFICATION_ID, buildNotification())
-
-        val repo = ConfigRepository(applicationContext)
-        val configJson = repo.loadConfigJson() ?: run {
-            Log.e(TAG, "No config found")
-            TunnelState.update("error:No config found")
+        if (active != null) return START_NOT_STICKY
+        // A previous service instance may still be retiring its native fd.
+        val token = TunnelState.begin() ?: run { stopSelf(); return START_NOT_STICKY }
+        val session = try {
+            Session(token)
+        } catch (e: Exception) {
+            TunnelState.finish(token, "Native controller unavailable")
             stopSelf()
             return START_NOT_STICKY
         }
-        val cfg = repo.loadConfig() ?: run {
-            Log.e(TAG, "Failed to parse config")
-            TunnelState.update("error:Failed to parse config")
+        active = session
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification())
+            var lastAvailable: Boolean? = null
+            val monitor = NetworkMonitor(this, scope) { available ->
+                session.core.setNetworkAvailable(available)
+                if (available && lastAvailable == true) session.core.notifyNetworkChanged()
+                lastAvailable = available
+            }
+            session.monitor = monitor
+            lastAvailable = monitor.register()
+            session.core.setNetworkAvailable(lastAvailable == true)
+        } catch (e: Exception) {
+            session.monitor?.unregister()
+            active = null
+            TunnelState.finish(token, "Unable to start VPN service")
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        val settings = repo.loadSettings()
-
-        // listenAddr is where usque SOCKS5 will bind locally.
-        // tun2socks uses this as firstHop (loopback, never enters TUN).
-        // usque's outbound MASQUE sockets are protected via SocketProtector.
-        val socksListenAddr = settings.listenAddr.ifBlank { "127.0.0.1:1080" }
-        val upstreamSocks5 = settings.upstreamSocks5.trim()
-
-        val tunFd = Builder()
-            .addAddress(cfg.ipv4, 32)
-            .addAddress(cfg.ipv6, 128)
-            .addRoute("0.0.0.0", 0)
-            .addRoute("::", 0)
-            .addDnsServer("1.1.1.1")
-            .addDnsServer("2606:4700:4700::1111")
-            .setMtu(settings.mtu)
-            .setSession("Usque")
-            .establish()
-            ?.detachFd()
-            ?: run {
-                Log.e(TAG, "VpnService.establish() returned null")
-                TunnelState.update("error:VPN establish failed")
-                stopSelf()
-                return START_NOT_STICKY
-            }
-
-        TunnelState.update("connecting")
-
-        scope.launch {
-            try {
-                // Step 1: start usque SOCKS5 in background (it blocks until stopped).
-                val socks = UsqueNative.getController()
-                socksController = socks
-                launch {
-                    try {
-                        socks.startSocks(
-                            configJson,
-                            socksListenAddr,
-                            settings.dnsAddrs,
-                            settings.sni,
-                            settings.mtu.toLong(),
-                            settings.useIPv6,
-                            settings.useHTTP2,
-                            this@Tun2SocksVpnService,
-                        )
-                    } catch (e: Exception) {
-                        Log.e(TAG, "SOCKS5 error: ${e.message}")
-                    }
-                }
-
-                // Step 2: wait until the SOCKS5 port is accepting connections.
-                if (!waitForPort(socksListenAddr, timeoutMs = 10_000)) {
-                    Log.e(TAG, "SOCKS5 did not start in time")
-                    TunnelState.update("error:SOCKS5 startup timeout")
-                    socks.stop()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    return@launch
-                }
-
-                // Step 3: start tun2socks.
-                Log.d(TAG, "starting tun2socks: tunFd=$tunFd firstHop=$socksListenAddr upstream=$upstreamSocks5 ipv4=${cfg.ipv4} ipv6=${cfg.ipv6} mtu=${settings.mtu}")
-                val t2s = UsqueNative.getTun2SocksController()
-                tun2socksController = t2s
-                t2s.startFull(
-                    tunFd.toLong(),
-                    cfg.ipv4,
-                    cfg.ipv6,
-                    settings.dnsAddrs,
-                    socksListenAddr,
-                    upstreamSocks5,
-                    settings.mtu.toLong(),
-                )
-                Log.d(TAG, "tun2socks startFull returned (non-blocking)")
-
-                TunnelState.update("connected")
-                t2s.waitUntilStopped()
-                Log.d(TAG, "tun2socks stopped")
-            } catch (e: Exception) {
-                Log.e(TAG, "tunnel error: ${e.message}")
-                TunnelState.update("error:${e.message}")
-            } finally {
-                socksController?.stop()
-                TunnelState.update("idle")
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }
-
+        scope.launch { runSession(session) }
         return START_NOT_STICKY
     }
 
+    private suspend fun runSession(s: Session) {
+        var failure: String? = null
+        try {
+            val repo = ConfigRepository(applicationContext)
+            val configJson = requireNotNull(repo.loadConfigJson()) { "No config found" }
+            val cfg = requireNotNull(repo.loadConfig()) { "Invalid config" }
+            val settings = repo.loadSettings()
+            val plan = buildVpnPlan(settings)
+            val v4 = numericAddress(cfg.ipv4)
+            val v6 = numericAddress(cfg.ipv6)
+            require(v4?.address?.size == 4 && v6?.address?.size == 16) { "Invalid VPN IPv4/IPv6 config" }
+            if (s.stopping.get()) return
+
+            // Kotlin owns the descriptor until detach; native takes ownership
+            // on every StartFull/StartVpnProtected exit, even on error.
+            val builder = Builder()
+                .addAddress(cfg.ipv4, 32)
+                .addAddress(cfg.ipv6, 128)
+                .addRoute("0.0.0.0", 0)
+                .addRoute("::", 0)
+                .setMtu(plan.mtu)
+                .setBlocking(false)
+                .setSession("Usque")
+            plan.dns.forEach { builder.addDnsServer(it) }
+            val descriptor = requireNotNull(builder.establish()) { "VPN establish failed" }
+            descriptor.use { owned ->
+                if (s.stopping.get()) return
+                val dns = plan.dns.joinToString(",")
+                if (plan.direct) {
+                    s.core.startVpnProtected(configJson, owned.detachFd().toLong(), dns,
+                        settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
+                        this@Tun2SocksVpnService)
+                } else {
+                    s.core.startSocksAsync(configJson, plan.firstHop, dns,
+                        settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
+                        this@Tun2SocksVpnService)
+                    val deadline = SystemClock.elapsedRealtime() + 10_000
+                    while (!s.core.getSocksReady() && !s.stopping.get()) {
+                        check(s.core.getRunning()) { s.core.getStatus().removePrefix("error:") }
+                        check(SystemClock.elapsedRealtime() < deadline) { "SOCKS listener startup timeout" }
+                        delay(100)
+                    }
+                    if (s.stopping.get()) return
+                    s.bridge.startFull(owned.detachFd().toLong(), cfg.ipv4, cfg.ipv6, dns,
+                        plan.firstHop, plan.upstream, plan.mtu.toLong())
+                }
+            }
+
+            // Report the MASQUE handshake, not merely a locally bound port.
+            val mode = if (plan.direct) "Direct TUN" else if (plan.upstream.isNotEmpty()) "Two-hop SOCKS" else "Single-hop SOCKS"
+            val transport = if (settings.useHTTP2) "HTTP/2" else "HTTP/3"
+            while (!s.stopping.get()) {
+                val status = s.core.getStatus()
+                if (status.startsWith("error:")) error(status.removePrefix("error:"))
+                check(s.core.getRunning()) { "MASQUE engine stopped" }
+                if (!plan.direct) check(s.bridge.getRunning()) { s.bridge.getError().ifBlank { "TUN forwarding stopped" } }
+                if (!s.stopping.get()) {
+                    TunnelState.update(s.token, status)
+                    TunnelState.updateTelemetry(s.token, readTelemetry(s, mode, transport, plan.direct))
+                }
+                delay(1_000)
+            }
+        } catch (e: Exception) {
+            if (!s.stopping.get()) {
+                failure = e.message ?: "VPN startup or forwarding failed"
+                Log.w(TAG, "VPN session failed: ${e.javaClass.simpleName}")
+            }
+        } finally {
+            // The same owner handles normal stop, failed startup, revoke and destroy.
+            withContext(NonCancellable + Dispatchers.IO) {
+                s.stopping.set(true)
+                TunnelState.update(s.token, "stopping")
+                s.bridge.stop()
+                s.core.stop()
+                // Native Stop is bounded; never publish idle while a previous
+                // session still owns a TUN/listener.
+                while (s.core.getRunning() || s.bridge.getRunning()) delay(200)
+                withContext(Dispatchers.Main.immediate) {
+                    s.monitor?.unregister()
+                    if (active === s) {
+                        active = null
+                        TunnelState.finish(s.token, failure)
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else {
+                        TunnelState.finish(s.token, failure)
+                    }
+                }
+            }
+            if (destroyed) scope.cancel()
+        }
+    }
+
+    private fun readTelemetry(s: Session, mode: String, transport: String, direct: Boolean): TunnelTelemetry {
+        return runCatching {
+            val core = Json.parseToJsonElement(s.core.getStatsJson()).jsonObject
+            val bridge = if (direct) core else Json.parseToJsonElement(s.bridge.getStatsJson()).jsonObject
+            fun coreLong(key: String) = core[key]?.jsonPrimitive?.longOrNull ?: 0
+            fun bridgeLong(key: String) = bridge[key]?.jsonPrimitive?.longOrNull ?: 0
+            TunnelTelemetry(mode, transport, coreLong("txBytes"), coreLong("rxBytes"),
+                coreLong("reconnects"), coreLong("handshakeMs"), bridgeLong("droppedPackets"), bridgeLong("udpFlows"))
+        }.getOrDefault(TunnelTelemetry(mode = mode, transport = transport))
+    }
+
+    private fun requestStop() {
+        val s = active ?: return
+        if (!s.stopping.compareAndSet(false, true)) return
+        TunnelState.update(s.token, "stopping")
+        s.monitor?.unregister()
+        // Stop may precede either native start; native controllers are single-use.
+        scope.launch { s.bridge.stop(); s.core.stop() }
+    }
+
     override fun onRevoke() {
-        tun2socksController?.stop()
-        socksController?.stop()
+        requestStop()
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        Log.d(TAG, "onDestroy")
-        tun2socksController = null
-        socksController = null
-        job.cancel()
+        destroyed = true
+        requestStop()
+        if (active == null) scope.cancel()
+        // Do not cancel the cleanup worker while it owns native resources.
         super.onDestroy()
     }
 
-    private fun stopTunnel() {
-        Log.d(TAG, "stopTunnel")
-        val t2s = tun2socksController
-        val socks = socksController
-        tun2socksController = null
-        socksController = null
-        TunnelState.update("idle")
-        scope.launch {
-            t2s?.stop()
-            socks?.stop()
-        }
-    }
-
-    // Polls host:port until connectable or timeout.
-    private suspend fun waitForPort(addr: String, timeoutMs: Long): Boolean =
-        withContext(Dispatchers.IO) {
-            val parts = addr.split(":")
-            val host = parts.dropLast(1).joinToString(":")
-            val port = parts.last().toIntOrNull() ?: return@withContext false
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (System.currentTimeMillis() < deadline) {
-                try {
-                    Socket().use { s ->
-                        s.connect(InetSocketAddress(host.trimStart('[').trimEnd(']'), port), 200)
-                    }
-                    return@withContext true
-                } catch (_: Exception) {
-                    delay(200)
-                }
-            }
-            false
-        }
-
     private fun buildNotification() = run {
         val channelId = createNotificationChannel()
-        val stopIntent = PendingIntent.getService(
-            this, 0,
+        val stopIntent = PendingIntent.getService(this, 0,
             Intent(this, Tun2SocksVpnService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        val settings = ConfigRepository(this).loadSettings()
-        val subtitle = if (settings.upstreamSocks5.isNotBlank())
-            "→ ${settings.upstreamSocks5}"
-        else
-            "via WARP"
+            PendingIntent.FLAG_IMMUTABLE)
         NotificationCompat.Builder(this, channelId)
             .setContentTitle("Usque VPN")
-            .setContentText(subtitle)
+            .setContentText("VPN session active")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this, 0,
-                    Intent(this, MainActivity::class.java),
-                    PendingIntent.FLAG_IMMUTABLE,
-                )
-            )
+            .setContentIntent(PendingIntent.getActivity(this, 0,
+                Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()
     }
 
     private fun createNotificationChannel(): String {
         val id = "usque_vpn"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(
-                NotificationChannel(id, "VPN", NotificationManager.IMPORTANCE_LOW)
-            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(id, "VPN", NotificationManager.IMPORTANCE_LOW))
         }
         return id
     }
