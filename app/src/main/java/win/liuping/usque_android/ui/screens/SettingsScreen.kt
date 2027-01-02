@@ -156,8 +156,8 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Direct TUN (experimental)")
-                Text("Single-hop only; reconnect to apply.", style = MaterialTheme.typography.bodySmall)
+                Text("Direct TUN (recommended)")
+                Text("Single-hop only; disable for local SOCKS5. Reconnect to apply.", style = MaterialTheme.typography.bodySmall)
             }
             Switch(
                 checked = settings.directTunEnabled && settings.upstreamSocks5.isBlank(),

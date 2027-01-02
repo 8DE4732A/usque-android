@@ -2,8 +2,7 @@
 
 The tested IP lookup changes were merged separately. This experimental Android
 branch pins the Go core's separate feature/vpn-pipeline-optimization branch
-([core PR](https://github.com/8DE4732A/usque/pull/2)). Neither VPN optimization
-branch is intended to merge until device acceptance.
+([core PR](https://github.com/8DE4732A/usque/pull/2)). Single-hop SOCKS and Direct TUN were accepted on a physical device after fixing UDP source binding.
 
 ## Changes
 
@@ -22,7 +21,7 @@ branch is intended to merge until device acceptance.
   Bootstrap DNS races real responses, not just sockets. Internal SOCKS listener
   accepts loopback only; MTU range 1280–1500; default 1280.
 - Optional Direct TUN in Settings: single-hop, protected native sockets, full
-  IPv4/IPv6 routes. Default remains existing SOCKS mode; direct is unavailable
+  IPv4/IPv6 routes. The initial experiment defaulted to SOCKS; after device acceptance Direct TUN defaults to enabled for single-hop. direct is unavailable
   with upstream SOCKS configured. Reconnect to apply. Direct bypasses local
   SOCKS (local 1080 proxy is not available in this mode).
 - Homepage telemetry identifies mode, transport, MASQUE handshake time,
@@ -31,8 +30,7 @@ branch is intended to merge until device acceptance.
 
 ## Acceptance
 
-The existing beta release is untouched. Test the debug build separately; it
-does not share the official release signing key. First test the default SOCKS
+Test development/debug builds separately; they do not share the official release signing key. First test the default SOCKS
 path with and without an upstream proxy. Check rapid start/stop, airplane mode,
 Wi-Fi/cellular switching, screen-off, IPv4/IPv6, HTTP/2 and HTTP/3, DNS, ordinary
 TCP browsing and QUIC. Then enable the experimental Direct TUN mode and compare

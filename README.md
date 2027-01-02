@@ -1,99 +1,113 @@
 # Usque Android
 
-Cloudflare WARP MASQUE 协议的 Android 客户端，基于 [usque](https://github.com/Diniboy1123/usque) 构建。
+An Android VPN client for Cloudflare WARP's MASQUE protocol, powered by [usque](https://github.com/Diniboy1123/usque) and the [Android-compatible Go fork](https://github.com/8DE4732A/usque).
 
-支持 **VPN 模式**（全局流量）和 **SOCKS5 代理模式**（本地代理），同时支持个人账户和 ZeroTrust 团队账户。
+Supports personal WARP accounts and Cloudflare Zero Trust enrollment, with direct IP forwarding, a SOCKS5 compatibility path, and optional two-hop proxy routing.
 
-## 下载
+## Download
 
-从 [Releases](../../releases) 页面下载最新 APK 安装。
+Get the latest signed Android APK from [GitHub Releases](https://github.com/8DE4732A/usque-android/releases). Android 7.0 (API 24) or newer is required. Official releases use a consistent signing certificate, so supported upgrades can be installed over previous official releases without deleting account settings.
 
-## 功能
+Development/debug APKs use a different signing certificate and are not in-place upgrades for official builds.
 
-- 全局 VPN 模式（基于 Android VpnService）
-- SOCKS5 本地代理（默认 `127.0.0.1:1080`）
-- 自动注册 Cloudflare WARP 账户
-- ZeroTrust 团队账户支持（WebView 内完成授权）
-- 网络切换自动重连
-- HTTP/2 与 HTTP/3（QUIC）可选
-- 自定义 SNI、DNS、MTU、Endpoint
+## Features
 
-## 构建
+- System-wide VPN through Android `VpnService`, with IPv4 and IPv6 routing.
+- **Direct TUN enabled by default** for single-hop WARP: forwards IP packets directly over MASQUE with no local SOCKS5 or duplicate user-space network stack.
+- Optional single-hop SOCKS5 compatibility mode (local loopback listener, default `127.0.0.1:1080`).
+- Optional two-hop routing through an upstream SOCKS5 server reachable over WARP.
+- HTTP/3 (QUIC) and HTTP/2 (TCP) transports; configurable endpoint, SNI, DNS servers, and MTU.
+- Automatic reconnects on network changes, bounded retry backoff, explicit connection states, and session cleanup.
+- Public IP and region lookup with multiple HTTPS providers, route-aware caching, and manual refresh.
+- Session telemetry: traffic totals, handshake time, reconnect count, and SOCKS UDP flow/queue metrics.
+- Personal WARP registration and Zero Trust team enrollment.
 
-### 前置依赖
+## Connection modes
 
-- Android Studio（含 JDK 17）
-- Go 版本与 `third_party/usque/go.mod` 保持一致（当前 1.27.5）
-- Android NDK 27.2.12479018（通过 SDK Manager 安装）
-- gomobile
+| Mode | How to select | Data path |
+| --- | --- | --- |
+| Direct TUN (default) | Leave upstream SOCKS5 empty and Direct TUN enabled | Android TUN → MASQUE → Internet |
+| Single-hop SOCKS5 | Leave upstream SOCKS5 empty and turn off Direct TUN | Android TUN → tun2socks → local SOCKS5 → WARP netstack → MASQUE → Internet |
+| Two-hop SOCKS5 | Enter an upstream SOCKS5 host and port | Android TUN → tun2socks → local SOCKS5 → WARP/MASQUE → upstream SOCKS5 → Internet |
+
+The Direct TUN switch is disabled while an upstream SOCKS5 address is configured. Changes apply on reconnect. Direct TUN does not expose a local SOCKS5 listener. The SOCKS5 listener is restricted to loopback in VPN mode.
+
+Single-hop SOCKS5 supports TCP and UDP forwarding. Two-hop SOCKS5 supports TCP and DNS-over-TCP; general two-hop UDP forwarding is not currently supported. Direct TUN passes IP packets to the WARP tunnel, subject to upstream service and network capabilities. Performance and supported traffic can vary by network, transport, and device.
+
+## Getting started
+
+1. Install the signed APK and open Usque.
+2. Register a personal WARP account or complete Zero Trust enrollment.
+3. Leave the default settings unchanged for direct single-hop WARP, or choose a SOCKS mode in Settings.
+4. Tap **Connect** and grant Android VPN permission.
+5. Check the connection status and public IP on the home screen. Disconnect and reconnect after changing tunnel settings.
+
+## Building from source
+
+### Prerequisites
+
+- Android SDK platform 36, build tools 36.0.0, and Android NDK 27.2.12479018
+- JDK 17 and Go (use the version specified by `third_party/usque/go.mod`; currently 1.27.5)
+- Git and `gomobile`
 
 ```bash
+git clone --recurse-submodules https://github.com/8DE4732A/usque-android.git
+cd usque-android
+
 cd third_party/usque
 MOBILE_VERSION="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
 go install "golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION"
 go install "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
 cd ../..
 gomobile init
-```
 
-### 步骤
-
-```bash
-git clone --recurse-submodules https://github.com/8DE4732A/usque-android.git
-cd usque-android
-
-# 构建 Go 原生库
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
 bash scripts/build-aar.sh
-
-# 构建 Debug APK
-./gradlew assembleDebug
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-产物位于 `app/build/outputs/apk/debug/app-debug.apk`。
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The AAR contains the Go core for Android through gomobile. 
 
-### Release 签名构建
+### Publishing a signed release
+
+GitHub Actions automatically builds and publishes version tags on the main branch, for example:
 
 ```bash
-./gradlew assembleRelease \
-  -Pandroid.injected.signing.store.file=/path/to/release.jks \
-  -Pandroid.injected.signing.store.password=<store_password> \
-  -Pandroid.injected.signing.key.alias=<key_alias> \
-  -Pandroid.injected.signing.key.password=<key_password>
+git tag v0.1.0-beta.9
+git push origin v0.1.0-beta.9
 ```
 
-## 发布
+Choose a new, increasing version when releasing; never reuse an existing tag. The workflow validates the version, package ID, supported ABIs, signing certificate against the previous official APK, and upgrade version code. It publishes the APK and SHA-256 checksums.
 
-推送 tag 后 GitHub Actions 自动构建并发布 Release APK：
+Configure the following GitHub Actions repository secrets using an existing release keystore:
 
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
+| Secret | Description |
+| --- | --- |
+| `KEYSTORE_BASE64` | Base64-encoded release keystore |
+| `KEYSTORE_PASSWORD` | Keystore password |
+| `KEY_ALIAS` | Signing key alias |
+| `KEY_PASSWORD` | Signing key password |
 
-需要在仓库 **Settings → Secrets and variables → Actions** 配置以下 secret：
+Keep the signing key and its passwords private and stable across releases.
 
-| Secret | 说明 |
-|--------|------|
-| `KEYSTORE_BASE64` | `base64 -i release.jks` 的输出 |
-| `KEYSTORE_PASSWORD` | keystore 密码 |
-| `KEY_ALIAS` | key alias |
-| `KEY_PASSWORD` | key 密码 |
+## Project structure
 
-## 项目结构
-
-```
+```text
 usque-android/
-├── app/                        Android 应用模块
+├── app/                          Android app (Kotlin / Jetpack Compose)
 │   └── src/main/java/.../
-│       ├── data/               配置存储（EncryptedSharedPreferences）
-│       ├── nativebridge/       Go JNI 桥接层
-│       ├── service/            VpnService / SocksProxyService
-│       └── ui/                 Compose UI（screens / viewmodel）
-├── third_party/usque/          Go 核心库（git submodule）
-│   └── mobile/                 gomobile 导出层
-└── scripts/build-aar.sh        AAR 构建脚本
+│       ├── data/                 Encrypted configuration and IP lookup
+│       ├── nativebridge/         Go / JNI bridge
+│       ├── net/                  Underlying network monitoring
+│       ├── service/              VPN lifecycle and mode selection
+│       └── ui/                   Screens and ViewModels
+├── third_party/usque/            Go core submodule
+│   └── mobile/                   gomobile bindings and TUN/SOCKS forwarding
+└── scripts/build-aar.sh          Native library build
 ```
 
-## 免责声明
+See [the VPN pipeline notes](docs/VPN_PIPELINE_EXPERIMENT.md) for implementation and acceptance testing details.
 
-本项目仅供学习和研究用途。使用前请确保符合当地法律法规及 Cloudflare 服务条款。
+## Disclaimer
+
+This is an independent project intended for educational and research purposes. It is not an official Cloudflare application. Use it in accordance with applicable laws and Cloudflare's terms of service.
