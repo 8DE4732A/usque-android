@@ -18,14 +18,16 @@ import win.liuping.usque_android.data.IpRoute
 import win.liuping.usque_android.data.fetchIpGeo
 import win.liuping.usque_android.data.selectIpKind
 import win.liuping.usque_android.service.TunnelState
+import win.liuping.usque_android.service.TunnelTelemetry
 
-enum class TunnelStatus { IDLE, CONNECTING, CONNECTED, RECONNECTING, ERROR }
+enum class TunnelStatus { IDLE, CONNECTING, CONNECTED, RECONNECTING, STOPPING, ERROR }
 
 data class HomeUiState(
     val status: TunnelStatus = TunnelStatus.IDLE,
     val ipv4: String = "",
     val ipv6: String = "",
     val errorMessage: String = "",
+    val telemetry: TunnelTelemetry = TunnelTelemetry(),
     val localGeo: IpGeoInfo? = null,
     val proxyGeo: IpGeoInfo? = null,
     val localGeoLoading: Boolean = false,
@@ -40,6 +42,7 @@ private fun statusOf(raw: String) = when {
     raw == "connecting" -> TunnelStatus.CONNECTING
     raw == "connected" -> TunnelStatus.CONNECTED
     raw == "reconnecting" -> TunnelStatus.RECONNECTING
+    raw == "stopping" -> TunnelStatus.STOPPING
     raw.startsWith("error:") -> TunnelStatus.ERROR
     else -> TunnelStatus.IDLE
 }
@@ -76,6 +79,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                     proxyGeoFailed = values.exit.failed,
                 ) }
             }
+        }
+        viewModelScope.launch {
+            TunnelState.telemetry.collect { telemetry -> _state.update { it.copy(telemetry = telemetry) } }
         }
         viewModelScope.launch {
             TunnelState.status.collect { raw ->

@@ -87,7 +87,7 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
         // Status indicator
         val statusColor = when (state.status) {
             TunnelStatus.CONNECTED -> LocalGreen
-            TunnelStatus.CONNECTING, TunnelStatus.RECONNECTING -> LineBlue
+            TunnelStatus.CONNECTING, TunnelStatus.RECONNECTING, TunnelStatus.STOPPING -> LineBlue
             TunnelStatus.ERROR -> MaterialTheme.colorScheme.error
             TunnelStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
         }
@@ -96,6 +96,7 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
             TunnelStatus.CONNECTING -> "Connecting…"
             TunnelStatus.CONNECTED -> "Connected"
             TunnelStatus.RECONNECTING -> "Reconnecting…"
+            TunnelStatus.STOPPING -> "Stopping…"
             TunnelStatus.ERROR -> "Error: ${state.errorMessage}"
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -111,7 +112,7 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
         Spacer(Modifier.height(40.dp))
 
         // Connect / Disconnect button
-        val isIdle = state.status == TunnelStatus.IDLE
+        val isIdle = state.status == TunnelStatus.IDLE || state.status == TunnelStatus.ERROR
 
         Button(
             onClick = {
@@ -127,7 +128,7 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
                     }
                 }
             },
-            enabled = true,
+            enabled = state.status != TunnelStatus.STOPPING,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
@@ -138,7 +139,7 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
             ),
         ) {
             Text(
-                if (isIdle) "Connect" else "Disconnect",
+                if (state.status == TunnelStatus.STOPPING) "Stopping…" else if (isIdle) "Connect" else "Disconnect",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -158,6 +159,20 @@ fun HomeScreen(vm: HomeViewModel = viewModel()) {
             onRefresh = vm::refreshIp,
             connected = state.status == TunnelStatus.CONNECTED,
         )
+        if (state.telemetry.mode.isNotBlank() && !isIdle) {
+            Spacer(Modifier.height(16.dp))
+            val t = state.telemetry
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${t.mode} · ${t.transport}", fontWeight = FontWeight.SemiBold)
+                    Text("↑ ${formatBytes(t.txBytes)}   ↓ ${formatBytes(t.rxBytes)}")
+                    Text("Handshake: ${t.handshakeMs} ms · Reconnects: ${t.reconnects}")
+                    if (t.mode != "Direct TUN") Text("UDP flows: ${t.udpFlows} · Dropped: ${t.droppedPackets}")
+                    if (t.mode == "Two-hop SOCKS") Text("Double-hop UDP: DNS only", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 }
 
@@ -174,8 +189,9 @@ private fun ConnectionCard(
     onRefresh: () -> Unit,
     connected: Boolean,
 ) {
-    val dashAnim = rememberInfiniteTransition(label = "dash")
-    val dashOffset by dashAnim.animateFloat(
+    val dashOffset = if (connected) {
+        val dashAnim = rememberInfiniteTransition(label = "dash")
+        dashAnim.animateFloat(
         initialValue = 0f,
         targetValue = 40f,
         animationSpec = infiniteRepeatable(
@@ -183,7 +199,8 @@ private fun ConnectionCard(
             repeatMode = RepeatMode.Restart,
         ),
         label = "dashOffset",
-    )
+        ).value
+    } else 0f
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -357,4 +374,11 @@ private fun IpNode(
             )
         }
     }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "%.1f KiB".format(bytes / 1024.0)
+    bytes < 1024L * 1024 * 1024 -> "%.1f MiB".format(bytes / (1024.0 * 1024))
+    else -> "%.2f GiB".format(bytes / (1024.0 * 1024 * 1024))
 }

@@ -150,6 +150,22 @@ fun SettingsScreen(
             )
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Direct TUN (experimental)")
+                Text("Single-hop only; reconnect to apply.", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(
+                checked = settings.directTunEnabled && settings.upstreamSocks5.isBlank(),
+                enabled = settings.upstreamSocks5.isBlank(),
+                onCheckedChange = { vm.update(settings.copy(directTunEnabled = it)) },
+            )
+        }
+
         // ── Config / Endpoint overrides ──────────────────────────────────
         SectionLabel("Config overrides")
 
