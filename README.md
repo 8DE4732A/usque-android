@@ -38,7 +38,7 @@ Single-hop SOCKS5 supports TCP and UDP forwarding. Two-hop SOCKS5 supports TCP a
 
 The separate `feature/fake-ip-rule-routing` development branch adds optional
 rule-based routing. It is **disabled by default**; ordinary Direct TUN and
-SOCKS paths are unchanged. See [the experimental rule routing guide](docs/RULE_ROUTING.md).
+SOCKS paths are unchanged. GeoSite / GeoIP .dat downloads and imports are available in the experimental Settings. See [the experimental rule routing guide](docs/RULE_ROUTING.md).
 
 ## Getting started
 

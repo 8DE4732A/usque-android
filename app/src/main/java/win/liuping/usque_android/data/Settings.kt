@@ -13,6 +13,6 @@ data class Settings(
     val upstreamSocks5: String = "",
     val directTunEnabled: Boolean = true,
     val ruleRoutingEnabled: Boolean = false,
-    val routingRules: String = "# DOMAIN-SUFFIX,example.com,DIRECT\n# IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\nMATCH,WARP",
+    val routingRules: String = "# DOMAIN-SUFFIX,example.com,DIRECT\n# IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n# GEOSITE,cn,DIRECT\n# GEOIP,CN,DIRECT\nMATCH,WARP",
     val directDnsAddrs: String = "",
 )

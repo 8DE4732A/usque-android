@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import win.liuping.usque_android.data.ConfigRepository
+import win.liuping.usque_android.data.GeoDataStore
 import win.liuping.usque_android.nativebridge.UsqueNative
 import win.liuping.usque_android.net.NetworkMonitor
 import win.liuping.usque_android.ui.MainActivity
@@ -92,7 +93,9 @@ class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
             val cfg = requireNotNull(repo.loadConfig()) { "Invalid config" }
             val settings = repo.loadSettings()
             val plan = buildVpnPlan(settings)
-            if (plan.rulesEnabled) mobile.Mobile.validateRoutingRules(plan.rules)
+            if (plan.rulesEnabled) GeoDataStore.withPaths(applicationContext) { site, ip ->
+                mobile.Mobile.validateRoutingRulesWithGeo(plan.rules, site, ip)
+            }
             val v4 = numericAddress(cfg.ipv4)
             val v6 = numericAddress(cfg.ipv6)
             require(v4?.address?.size == 4 && v6?.address?.size == 16) { "Invalid VPN IPv4/IPv6 config" }
@@ -119,9 +122,11 @@ class Tun2SocksVpnService : VpnService(), mobile.SocketProtector {
                         this@Tun2SocksVpnService)
                 } else {
                     if (plan.rulesEnabled) {
-                        s.core.startSocksRules(configJson, plan.firstHop, dns,
-                            settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
-                            this@Tun2SocksVpnService, plan.rules, plan.upstream, plan.directDns.joinToString(","))
+                        GeoDataStore.withPaths(applicationContext) { site, ip ->
+                            s.core.startSocksGeoRules(configJson, plan.firstHop, dns,
+                                settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,
+                                this@Tun2SocksVpnService, plan.rules, plan.upstream, plan.directDns.joinToString(","), site, ip)
+                        }
                     } else {
                         s.core.startSocksAsync(configJson, plan.firstHop, dns,
                             settings.sni, plan.mtu.toLong(), settings.useIPv6, settings.useHTTP2,

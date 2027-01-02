@@ -27,11 +27,44 @@ Use actual domains and networks you intend to bypass. Targets are DIRECT and
 WARP (PROXY is an alias for WARP). MATCH, if present, must be the final rule.
 Unmatched traffic uses WARP. DNS names are ASCII/punycode, case insensitive;
 DOMAIN-SUFFIX matches the domain itself or descendants at label boundaries.
-IP rules evaluate literal IP addresses. For a known DNS name, CIDR rules with
-`no-resolve` skip it. Other CIDR rules may resolve the name using WARP first;
+IP rules evaluate literal IP addresses. For a known DNS name, CIDR and GEOIP rules with
+`no-resolve` skip it. Other IP rules may resolve the name using WARP first;
 if the selected candidate matches, the matched real address is used for dialing.
 This first version evaluates one preferred-family candidate rather than a
 complete multi-address GeoIP policy.
+
+## GeoSite and GeoIP databases
+
+Under Settings → Rule routing → Geo databases, download/update `geosite.dat`
+from [V2Fly domain-list-community](https://github.com/v2fly/domain-list-community)
+and `geoip.dat` from [V2Fly GeoIP](https://github.com/v2fly/geoip).
+They are downloaded on demand through normal Android networking over HTTPS,
+checked against the publisher's SHA-256 checksum, validated, and stored in
+app-private storage. No database is redistributed in the APK. If GitHub is
+unreachable, download compatible V2Ray protobuf .dat files independently and
+use **Import**. **Groups** lists the actual available category names.
+Updates do not replace the active VPN rule set until reconnect.
+
+Example (China/LAN direct, other traffic WARP; **CN preset** fills the editor without saving):
+
+```
+GEOIP,private,DIRECT,no-resolve
+GEOSITE,google,WARP
+GEOSITE,cn,DIRECT
+GEOIP,CN,DIRECT
+MATCH,WARP
+```
+
+Use `GEOSITE,geolocation-!cn,WARP` for non-China domain groups, or
+`GEOIP,US,WARP` for US address ranges. The upstream domain database does
+**not** contain a `us` group at the time of this test; an imported database
+can supply it. The shorthand `geosite:cn,DIRECT` or `geoip:us,WARP` is also
+accepted. GeoSite supports exact, root/suffix, substring and RE2 regex records,
+and optional positive attributes, e.g. `GEOSITE,google@cn,DIRECT` when present.
+Unknown groups, missing data, invalid entries and unsupported regexes fail
+validation; there is no silent fallback to a different group. Only referenced
+groups are compiled into immutable lookup indexes, with bounded file and index
+sizes. GEOIP supports IPv4 and IPv6 prefixes, and `no-resolve`.
 
 ## Data path
 
@@ -70,8 +103,7 @@ egress; traffic totals measure WARP transport bytes, and IP probes follow rules.
 Android Private DNS (DoT), browser Secure DNS (DoH), and hardcoded IPs can bypass
 plain DNS interception. For initial domain-rule testing, turn off strict Private
 DNS and browser Secure DNS where appropriate. Unknown domains/IPs follow the
-configured IP rules or MATCH; by default they go WARP. TLS/QUIC sniffing,
-GeoIP/GeoSite and rule-provider subscriptions are intentionally out of scope.
+configured IP rules or MATCH; by default they go WARP. TLS/QUIC sniffing and rule-provider subscriptions are intentionally out of scope.
 This is not a complete Clash configuration parser.
 
 Test the default non-rule path first. In rule mode, use one domain set to
