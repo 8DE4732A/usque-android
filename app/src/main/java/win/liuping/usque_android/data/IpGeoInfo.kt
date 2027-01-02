@@ -19,6 +19,7 @@ import java.net.InetAddress
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.resume
@@ -150,9 +151,12 @@ internal suspend fun firstUsableIp(
     }
 }
 
-private val httpWorkers = Executors.newFixedThreadPool(3) { runnable ->
-    Thread(runnable, "usque-ip-lookup").apply { isDaemon = true }
-}
+// Use explicit Java interface implementations: Kotlin 2.0.21 K2 can hang
+// while analyzing a SAM lambda that contains early returns.
+private val httpWorkers = Executors.newFixedThreadPool(3, object : ThreadFactory {
+    override fun newThread(runnable: Runnable): Thread =
+        Thread(runnable, "usque-ip-lookup").apply { isDaemon = true }
+})
 
 private const val MAX_BODY = 16_384
 
@@ -161,39 +165,41 @@ private const val MAX_BODY = 16_384
 private suspend fun requestIp(network: Network, source: IpGeoSource): IpGeoInfo? =
     suspendCancellableCoroutine { continuation ->
         val connection = AtomicReference<HttpsURLConnection?>()
-        val task = httpWorkers.submit(Runnable {
-            var conn: HttpsURLConnection? = null
-            try {
-                if (!continuation.isActive) return@Runnable
-                conn = network.openConnection(URL(source.url)) as HttpsURLConnection
-                connection.set(conn)
-                if (!continuation.isActive) return@Runnable
-                conn.connectTimeout = 3_500
-                conn.readTimeout = 3_500
-                conn.instanceFollowRedirects = false
-                conn.useCaches = false
-                conn.setRequestProperty("User-Agent", "UsqueAndroid")
-                conn.setRequestProperty("Accept", "application/json, text/plain")
-                val result = if (conn.responseCode == 200) {
-                    conn.inputStream.use { input ->
-                        val body = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(4096)
-                        while (body.size() <= MAX_BODY && continuation.isActive) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            body.write(buffer, 0, count)
+        val task = httpWorkers.submit(object : Runnable {
+            override fun run() {
+                var conn: HttpsURLConnection? = null
+                try {
+                    if (!continuation.isActive) return
+                    conn = network.openConnection(URL(source.url)) as HttpsURLConnection
+                    connection.set(conn)
+                    if (!continuation.isActive) return
+                    conn.connectTimeout = 3_500
+                    conn.readTimeout = 3_500
+                    conn.instanceFollowRedirects = false
+                    conn.useCaches = false
+                    conn.setRequestProperty("User-Agent", "UsqueAndroid")
+                    conn.setRequestProperty("Accept", "application/json, text/plain")
+                    val result = if (conn.responseCode == 200) {
+                        conn.inputStream.use { input ->
+                            val body = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(4096)
+                            while (body.size() <= MAX_BODY && continuation.isActive) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                body.write(buffer, 0, count)
+                            }
+                            if (body.size() <= MAX_BODY) {
+                                parseIpGeo(source, body.toString(Charsets.UTF_8.name()))
+                            } else null
                         }
-                        if (body.size() <= MAX_BODY) {
-                            parseIpGeo(source, body.toString(Charsets.UTF_8.name()))
-                        } else null
-                    }
-                } else null
-                if (continuation.isActive) continuation.resume(result)
-            } catch (_: Exception) {
-                if (continuation.isActive) continuation.resume(null)
-            } finally {
-                connection.set(null)
-                runCatching { conn?.disconnect() }
+                    } else null
+                    if (continuation.isActive) continuation.resume(result)
+                } catch (_: Exception) {
+                    if (continuation.isActive) continuation.resume(null)
+                } finally {
+                    connection.set(null)
+                    runCatching { conn?.disconnect() }
+                }
             }
         })
         continuation.invokeOnCancellation {
