@@ -29,7 +29,7 @@ Unmatched traffic uses WARP. DNS names are ASCII/punycode, case insensitive;
 DOMAIN-SUFFIX matches the domain itself or descendants at label boundaries.
 IP rules evaluate literal IP addresses. For a known DNS name, CIDR and GEOIP rules with
 `no-resolve` skip it. Other IP rules resolve the name using WARP first; if this required lookup fails, the flow fails closed instead of falling through to another rule.
-If the selected candidate matches, the matched real address is used for dialing.
+Once an IP rule requires a real address, that exact address is retained for dialing even if a later rule selects the outbound. An early matching domain rule still resolves using the selected outbound.
 This first version evaluates one preferred-family candidate rather than a
 complete multi-address GeoIP policy.
 
